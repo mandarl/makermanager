@@ -24,6 +24,26 @@ class EndpointsController extends AppController {
     $this->autoRender = false;
   }
 
+  /**
+   * WHMCS (and some other upstream sources) can send Unicode "smart" apostrophes
+   * (e.g. U+2019 RIGHT SINGLE QUOTATION MARK) in first/last name fields instead of a
+   * plain ASCII apostrophe. The `users` table's name columns are latin1, which can't
+   * safely round-trip those characters, and it silently corrupts into a stray byte
+   * (seen in the wild: WHMCS "O'Brien" -> stored as "O" + 0x92 + "Brien"). That then
+   * breaks any downstream exact-string match against systems that only ever use a
+   * plain apostrophe, e.g. Smartwaiver's kiosk-entered waiver names in
+   * SmartwaiverComponent::check(). Normalize on the way in so MM never stores a
+   * "special" apostrophe variant in the first place.
+   */
+  protected function _normalizeName($value) {
+    if (!is_string($value)) {
+      return $value;
+    }
+
+    $smartApostrophes = ["\xE2\x80\x98", "\xE2\x80\x99", "\xE2\x80\x9B", "\xCA\xBC", "\xE2\x80\xB2", "\xC2\xB4", '`'];
+    return str_replace($smartApostrophes, "'", $value);
+  }
+
   protected function _sendEmail($message = '', $subject = 'Maker Manager Error Reported', $to_name = 'DMS Back Office', $to_email = 'backoffice@dallasmakerspace.org',  $from_name = 'DMS Maker Manager', $from_email = 'admin@dallasmakerspace.org') {
     Email::configTransport('sparkpost', [
         'className' => 'SparkPost.SparkPost',
@@ -121,8 +141,8 @@ class EndpointsController extends AppController {
     if (empty($existing_user)) {
       $user = $usersTable->newEntity();
       $user_data = [
-        'first_name' => $this->request->data['firstname'],
-        'last_name' => $this->request->data['lastname'],
+        'first_name' => $this->_normalizeName($this->request->data['firstname']),
+        'last_name' => $this->_normalizeName($this->request->data['lastname']),
         'username' => strtolower($this->request->data['username']),
         'email' => $this->request->data['email'],
         'phone' => $this->request->data['phonenumber'],
@@ -198,7 +218,11 @@ $user = $usersTable->patchEntity($user, $user_data);
 
       foreach ($relevant_data as $search => $assign) {
         if (!empty($this->request->data[$search])) {
-          $user_data[$assign] = $this->request->data[$search];
+          $value = $this->request->data[$search];
+          if ($assign === 'first_name' || $assign === 'last_name') {
+            $value = $this->_normalizeName($value);
+          }
+          $user_data[$assign] = $value;
         }
       }
 
